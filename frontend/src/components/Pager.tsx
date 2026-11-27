@@ -5,7 +5,7 @@ interface PagerProps {
   onPageChange: (page: number) => void;
 }
 
-/** Previous / next controls plus a range summary. */
+/** Discreet pagination set in small caps at the foot of a listing. */
 export default function Pager({ page, pageSize, total, onPageChange }: PagerProps) {
   if (total === 0) return null;
 
@@ -15,19 +15,29 @@ export default function Pager({ page, pageSize, total, onPageChange }: PagerProp
   const hasNext = last < total;
 
   const buttonClass =
-    'rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-sm font-medium text-navy-700 enabled:hover:bg-slate-50 disabled:opacity-40';
+    'text-[11px] font-medium uppercase tracking-[0.16em] text-ink transition-colors hover:text-ink/60 disabled:cursor-default disabled:opacity-30';
 
   return (
-    <div className="mt-4 flex items-center justify-between gap-3">
-      <p className="text-xs text-navy-500">
-        Showing {first}–{last} of {total}
+    <div className="mt-8 flex flex-wrap items-center justify-between gap-3 border-t border-line/60 pt-4">
+      <p className="text-[11px] uppercase tracking-[0.16em] text-ink/45">
+        {first}—{last} of {total}
       </p>
-      <div className="flex gap-2">
-        <button type="button" className={buttonClass} disabled={!hasPrevious} onClick={() => onPageChange(page - 1)}>
-          Previous
+      <div className="flex items-center gap-6">
+        <button
+          type="button"
+          className={buttonClass}
+          disabled={!hasPrevious}
+          onClick={() => onPageChange(page - 1)}
+        >
+          ← Previous
         </button>
-        <button type="button" className={buttonClass} disabled={!hasNext} onClick={() => onPageChange(page + 1)}>
-          Next
+        <button
+          type="button"
+          className={buttonClass}
+          disabled={!hasNext}
+          onClick={() => onPageChange(page + 1)}
+        >
+          Next →
         </button>
       </div>
     </div>

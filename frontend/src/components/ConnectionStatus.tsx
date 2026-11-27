@@ -6,10 +6,26 @@ type Status = 'checking' | 'online' | 'offline';
 
 const POLL_INTERVAL_MS = 15_000;
 
-/**
- * Polls `GET /api/health` and shows whether the FastAPI backend is reachable.
- */
-export default function ConnectionStatus() {
+const LABELS: Record<Status, { dot: string; label: string; title: string }> = {
+  checking: {
+    dot: 'bg-line',
+    label: 'Connecting',
+    title: 'Checking backend availability',
+  },
+  online: {
+    dot: 'bg-sage',
+    label: 'Live',
+    title: 'FastAPI backend is reachable',
+  },
+  offline: {
+    dot: 'bg-ink/40',
+    label: 'Offline',
+    title: 'FastAPI backend is not reachable — start it with: uvicorn app.main:app --reload',
+  },
+};
+
+/** Polls `GET /api/health`; shown as a small editorial status line. */
+export default function ConnectionStatus({ withLabel = true }: { withLabel?: boolean }) {
   const [status, setStatus] = useState<Status>('checking');
 
   useEffect(() => {
@@ -33,37 +49,16 @@ export default function ConnectionStatus() {
     };
   }, []);
 
-  const styles: Record<Status, { dot: string; label: string; text: string; title: string }> = {
-    checking: {
-      dot: 'bg-slate-400',
-      label: 'Checking…',
-      text: 'text-slate-500',
-      title: 'Checking backend availability',
-    },
-    online: {
-      dot: 'bg-emerald-500',
-      label: 'Backend online',
-      text: 'text-emerald-700',
-      title: 'FastAPI backend is reachable',
-    },
-    offline: {
-      dot: 'bg-rose-500',
-      label: 'Backend offline',
-      text: 'text-rose-700',
-      title: 'FastAPI backend is not reachable — start it with: uvicorn app.main:app --reload',
-    },
-  };
-
-  const style = styles[status];
+  const style = LABELS[status];
 
   return (
-    <div
+    <span
       role="status"
       title={style.title}
-      className={`inline-flex items-center gap-2 rounded-full border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium ${style.text}`}
+      className="inline-flex items-center gap-2 text-[11px] uppercase tracking-[0.16em] text-ink/50"
     >
-      <span className={`h-2 w-2 rounded-full ${style.dot}`} aria-hidden="true" />
-      {style.label}
-    </div>
+      <span className={`h-1.5 w-1.5 rounded-full ${style.dot}`} aria-hidden="true" />
+      {withLabel ? style.label : <span className="sr-only">{style.label}</span>}
+    </span>
   );
 }

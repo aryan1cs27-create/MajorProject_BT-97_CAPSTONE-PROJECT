@@ -1,14 +1,18 @@
+import type { ReactNode } from 'react';
+
 interface EmptyStateProps {
   title: string;
   description: string;
+  action?: ReactNode;
 }
 
-/** Shown when the backend returned zero records. */
-export default function EmptyState({ title, description }: EmptyStateProps) {
+/** Quiet, typographic empty state rather than a dashed placeholder card. */
+export default function EmptyState({ title, description, action }: EmptyStateProps) {
   return (
-    <div className="rounded-xl border border-dashed border-slate-300 bg-white px-6 py-12 text-center">
-      <p className="text-sm font-medium text-navy-900">{title}</p>
-      <p className="mx-auto mt-1 max-w-md text-sm text-navy-500">{description}</p>
+    <div className="border-t border-line/60 py-12">
+      <p className="font-serif text-2xl leading-snug text-ink">{title}</p>
+      <p className="mt-2 max-w-xl text-sm leading-relaxed text-ink/60">{description}</p>
+      {action && <div className="mt-5">{action}</div>}
     </div>
   );
 }

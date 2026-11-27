@@ -5,7 +5,9 @@ import Alert from '../components/Alert';
 import EmptyState from '../components/EmptyState';
 import PageHeader from '../components/PageHeader';
 import Pager from '../components/Pager';
+import Tag from '../components/Tag';
 import { ApiError, api } from '../services/api';
+import { formatDate, formatSalary, joinMeta, pluralize } from '../lib/format';
 import type {
   ImportSummary,
   Job,
@@ -21,14 +23,6 @@ const PAGE_SIZE = 10;
 const EMPLOYMENT_TYPES = ['full-time', 'part-time', 'contract', 'internship', 'temporary'] as const;
 const WORK_MODES = ['remote', 'hybrid', 'onsite'] as const;
 const POSTED_WITHIN = [1, 3, 7, 14, 30] as const;
-
-const PERIOD_LABEL: Record<string, string> = {
-  hourly: 'an hour',
-  daily: 'a day',
-  weekly: 'a week',
-  monthly: 'a month',
-  yearly: 'a year',
-};
 
 interface SearchForm {
   query: string;
@@ -56,57 +50,9 @@ const EMPTY_FORM: SearchForm = {
   fresher: false,
 };
 
-function formatDate(value: string | null | undefined): string {
-  if (!value) return '';
-  const date = new Date(value);
-  return Number.isNaN(date.getTime()) ? value : date.toLocaleDateString();
-}
-
-/** Salary exactly as advertised: the provider's currency and period are kept. */
-function formatSalary(job: {
-  salary_min?: number | null;
-  salary_max?: number | null;
-  salary_currency?: string | null;
-  salary_period?: string | null;
-}): string {
-  const { salary_min: min, salary_max: max } = job;
-  if (min == null && max == null) return '';
-  const currency = job.salary_currency || 'INR';
-  const compact = (value: number) => {
-    try {
-      return new Intl.NumberFormat('en-IN', {
-        style: 'currency',
-        currency,
-        maximumFractionDigits: 0,
-      }).format(value);
-    } catch {
-      return `${currency} ${new Intl.NumberFormat('en-IN', { maximumFractionDigits: 0 }).format(value)}`;
-    }
-  };
-  const range =
-    min != null && max != null
-      ? `${compact(min)} – ${compact(max)}`
-      : min != null
-        ? `from ${compact(min)}`
-        : `up to ${compact(max as number)}`;
-  const period = job.salary_period ? PERIOD_LABEL[job.salary_period.toLowerCase()] : null;
-  return period ? `${range} ${period}` : range;
-}
-
-function statusChip(status: string | null | undefined): string {
-  switch (status) {
-    case 'active':
-      return 'bg-emerald-50 text-emerald-700';
-    case 'stale':
-      return 'bg-amber-50 text-amber-700';
-    case 'expired':
-      return 'bg-slate-100 text-slate-500';
-    default:
-      return 'bg-slate-100 text-slate-500';
-  }
-}
-
-const chipClass = 'rounded-full bg-slate-100 px-2 py-0.5 text-[11px] font-medium text-slate-600';
+const fieldClass =
+  'mt-1 w-full border-0 border-b border-line bg-transparent px-0 py-2 text-sm text-ink placeholder:text-ink/35 focus:border-ink focus:outline-none';
+const labelClass = 'block text-[10px] uppercase tracking-[0.16em] text-ink/50';
 
 function formToPayload(form: SearchForm, page: number): ProviderSearchRequest {
   return {
@@ -142,13 +88,25 @@ function hasFilters(form: SearchForm): boolean {
   );
 }
 
+function providerLabel(name: string | null | undefined): string {
+  if (name === 'jobsforce') return 'JobsForce India';
+  return name ?? 'Live listing';
+}
+
+function ListingStatus({ status }: { status: string | null | undefined }) {
+  if (!status) return null;
+  const tone = status === 'active' ? 'matched' : status === 'stale' ? 'preferred' : 'muted';
+  return <Tag tone={tone}>{status}</Tag>;
+}
+
 export default function LiveJobs() {
-  // Provider configuration (never contains credentials)
+  // Provider configuration (status only — never credentials)
   const [provider, setProvider] = useState<ProviderStatus | null>(null);
   const [catalog, setCatalog] = useState<ProviderCatalog | null>(null);
 
-  // Search
+  // Live search
   const [form, setForm] = useState<SearchForm>(EMPTY_FORM);
+  const [showMoreFilters, setShowMoreFilters] = useState(false);
   const [searching, setSearching] = useState(false);
   const [searchResult, setSearchResult] = useState<ProviderSearchResponse | null>(null);
   const [lastSearch, setLastSearch] = useState<ProviderSearchRequest | null>(null);
@@ -217,7 +175,7 @@ export default function LiveJobs() {
         } else {
           const details =
             response.details_fetched > 0
-              ? ` Full details fetched for ${response.details_fetched} listing(s).`
+              ? ` Full details fetched for ${pluralize(response.details_fetched, 'listing')}.`
               : '';
           setMessage({
             kind: 'success',
@@ -285,95 +243,90 @@ export default function LiveJobs() {
   };
 
   const onDelete = async (job: Job) => {
-    if (!window.confirm(`Delete "${job.title}" at ${job.company}?`)) return;
+    if (!window.confirm(`Remove “${job.title}” at ${job.company} from the journal?`)) return;
     try {
       await api.deleteJob(job.id);
-      setMessage({ kind: 'success', text: `Deleted "${job.title}".` });
+      setMessage({ kind: 'success', text: `Removed “${job.title}”.` });
       void loadImported(jobs.length === 1 && page > 1 ? page - 1 : page);
     } catch (error) {
       setMessage({
         kind: 'error',
-        text: error instanceof ApiError ? error.message : 'Could not delete the job.',
+        text: error instanceof ApiError ? error.message : 'Could not remove the listing.',
       });
     }
   };
 
-  const cityOptions = useMemo(
-    () => (catalog?.cities ?? []).map((city) => city.name),
-    [catalog],
-  );
-
-  const inputClass =
-    'mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-navy-900 placeholder:text-slate-400 focus:border-brand-500 focus:outline-none';
+  const cityOptions = useMemo(() => (catalog?.cities ?? []).map((city) => city.name), [catalog]);
 
   return (
     <div>
       <PageHeader
-        title="Live Job Discovery"
-        subtitle="Search JobsForce India, import CSV/JSON listings and push them into the matching workflow. Listing data stays attributable to its original source."
+        kicker="The Live Desk · JobsForce India"
+        title="Fresh from the market."
+        standfirst="Search the live listings, save what belongs in your journal and carry it into the matching workflow. Every listing keeps its original source and application link."
+        meta={
+          <div className="flex flex-wrap items-center justify-between gap-3 border-t border-line/60 pt-4 text-[11px] uppercase tracking-[0.14em] text-ink/45">
+            <span>
+              {provider === null
+                ? 'Checking the provider…'
+                : provider.configured
+                  ? `${providerLabel(provider.name)} available`
+                  : 'Provider unavailable'}
+            </span>
+            <span>
+              {catalog?.total_jobs != null
+                ? `${catalog.total_jobs.toLocaleString()} listings in the catalog`
+                : 'Catalog not reported'}
+            </span>
+          </div>
+        }
       />
 
-      <div className="space-y-4">
+      <div className="mt-8 space-y-10">
         {message && <Alert kind={message.kind}>{message.text}</Alert>}
 
-        {/* Provider configuration — status only, never any credentials */}
-        <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div>
-              <h2 className="text-sm font-medium text-navy-500">Provider status</h2>
-              {provider === null ? (
-                <p className="mt-1 text-sm text-navy-700">Checking provider…</p>
-              ) : provider.configured ? (
-                <p className="mt-1 text-sm text-emerald-700">
-                  {provider.name === 'jobsforce' ? 'JobsForce India' : provider.name} is available
-                  (India only, no credentials required).
-                </p>
-              ) : (
-                <p className="mt-1 max-w-2xl text-sm text-amber-700">{provider.message}</p>
-              )}
-              <p className="mt-1 max-w-2xl text-xs text-slate-500">
-                JobsForce India is the only external source. Every listing links back to its
-                original page and application form.
-              </p>
-            </div>
-            <button
-              type="button"
-              onClick={() => setShowImport((open) => !open)}
-              className="rounded-lg border border-brand-600 px-4 py-2 text-sm font-medium text-brand-600 hover:bg-brand-50"
-            >
-              {showImport ? 'Close importer' : 'Import CSV / JSON'}
-            </button>
-          </div>
+        {provider && !provider.configured && (
+          <Alert kind="note">{provider.message ?? 'The live provider is not configured.'}</Alert>
+        )}
+
+        <section aria-label="Provider note" className="flex flex-wrap items-start justify-between gap-4 border-b border-line/60 pb-6">
+          <p className="max-w-2xl text-sm leading-relaxed text-ink/60">
+            JobsForce India is the only external source. Listings are stored exactly as published;
+            MatchWise never rewrites the employer, pay or location. Import your own CSV or JSON when
+            you need a different set.
+          </p>
+          <button
+            type="button"
+            onClick={() => setShowImport((open) => !open)}
+            className="border-b border-line pb-0.5 text-[11px] uppercase tracking-[0.14em] text-ink hover:border-ink"
+          >
+            {showImport ? 'Close importer' : 'Import CSV / JSON'}
+          </button>
         </section>
 
-        {/* Search form */}
-        <form
-          onSubmit={onSearch}
-          className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm"
-        >
+        {/* Search */}
+        <form onSubmit={onSearch} aria-label="Search live jobs">
           <div className="flex flex-wrap items-baseline justify-between gap-2">
-            <h2 className="text-sm font-medium text-navy-500">Search live jobs</h2>
-            {catalog?.total_jobs != null && (
-              <span className="text-xs text-slate-400">
-                {catalog.total_jobs.toLocaleString()} open listing(s) in the catalog
-              </span>
-            )}
+            <h2 className="font-serif text-3xl leading-tight text-ink">Search the wire</h2>
+            <span className="text-[10px] uppercase tracking-[0.16em] text-ink/40">
+              At least one filter is required
+            </span>
           </div>
 
-          <div className="mt-4 grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-            <label className="block text-sm">
-              <span className="text-navy-700">Keywords (title / skills)</span>
+          <div className="mt-6 grid gap-x-8 gap-y-5 sm:grid-cols-2 lg:grid-cols-3">
+            <label className="block sm:col-span-2 lg:col-span-1">
+              <span className={labelClass}>Keywords</span>
               <input
                 type="text"
                 value={form.query}
                 onChange={(event) => setForm({ ...form, query: event.target.value })}
                 placeholder="e.g. Python Developer"
                 maxLength={200}
-                className={inputClass}
+                className={`${fieldClass} !text-lg`}
               />
             </label>
-            <label className="block text-sm">
-              <span className="text-navy-700">City</span>
+            <label className="block">
+              <span className={labelClass}>City</span>
               <input
                 type="text"
                 list="live-job-cities"
@@ -381,7 +334,7 @@ export default function LiveJobs() {
                 onChange={(event) => setForm({ ...form, city: event.target.value })}
                 placeholder="e.g. Bengaluru"
                 maxLength={80}
-                className={inputClass}
+                className={fieldClass}
               />
               <datalist id="live-job-cities">
                 {cityOptions.map((city) => (
@@ -389,23 +342,12 @@ export default function LiveJobs() {
                 ))}
               </datalist>
             </label>
-            <label className="block text-sm">
-              <span className="text-navy-700">State</span>
-              <input
-                type="text"
-                value={form.state}
-                onChange={(event) => setForm({ ...form, state: event.target.value })}
-                placeholder="e.g. Karnataka"
-                maxLength={80}
-                className={inputClass}
-              />
-            </label>
-            <label className="block text-sm">
-              <span className="text-navy-700">Category</span>
+            <label className="block">
+              <span className={labelClass}>Category</span>
               <select
                 value={form.category}
                 onChange={(event) => setForm({ ...form, category: event.target.value })}
-                className={inputClass}
+                className={fieldClass}
               >
                 <option value="">Any category</option>
                 {(catalog?.categories ?? []).map((entry) => (
@@ -416,139 +358,155 @@ export default function LiveJobs() {
                 ))}
               </select>
             </label>
-            <label className="block text-sm">
-              <span className="text-navy-700">Employment type</span>
-              <select
-                value={form.employmentType}
-                onChange={(event) => setForm({ ...form, employmentType: event.target.value })}
-                className={inputClass}
-              >
-                <option value="">Any</option>
-                {EMPLOYMENT_TYPES.map((type) => (
-                  <option key={type} value={type}>
-                    {type}
-                  </option>
-                ))}
-              </select>
-            </label>
-            <label className="block text-sm">
-              <span className="text-navy-700">Work mode</span>
-              <select
-                value={form.workMode}
-                onChange={(event) => setForm({ ...form, workMode: event.target.value })}
-                className={inputClass}
-              >
-                <option value="">Any</option>
-                {WORK_MODES.map((mode) => (
-                  <option key={mode} value={mode}>
-                    {mode}
-                  </option>
-                ))}
-              </select>
-            </label>
-            <label className="block text-sm">
-              <span className="text-navy-700">Experience (years)</span>
-              <input
-                type="number"
-                min={0}
-                max={50}
-                step={0.5}
-                value={form.experience}
-                onChange={(event) => setForm({ ...form, experience: event.target.value })}
-                placeholder="e.g. 3"
-                className={inputClass}
-              />
-            </label>
-            <label className="block text-sm">
-              <span className="text-navy-700">Minimum monthly pay (INR)</span>
-              <input
-                type="number"
-                min={0}
-                step={1000}
-                value={form.minMonthlyPay}
-                onChange={(event) => setForm({ ...form, minMonthlyPay: event.target.value })}
-                placeholder="e.g. 30000"
-                className={inputClass}
-              />
-            </label>
-            <label className="block text-sm">
-              <span className="text-navy-700">Posted within</span>
-              <select
-                value={form.postedWithin}
-                onChange={(event) => setForm({ ...form, postedWithin: event.target.value })}
-                className={inputClass}
-              >
-                <option value="">Any time</option>
-                {POSTED_WITHIN.map((days) => (
-                  <option key={days} value={days}>
-                    {days} day(s)
-                  </option>
-                ))}
-              </select>
-            </label>
-            <label className="flex items-end gap-2 pb-2 text-sm text-navy-700">
-              <input
-                type="checkbox"
-                checked={form.fresher}
-                onChange={(event) => setForm({ ...form, fresher: event.target.checked })}
-                className="h-4 w-4 rounded border-slate-300 text-brand-600 focus:brand-500"
-              />
-              Fresher-friendly only
-            </label>
           </div>
 
-          <div className="mt-4 flex flex-wrap items-center gap-3">
+          <button
+            type="button"
+            onClick={() => setShowMoreFilters((value) => !value)}
+            aria-expanded={showMoreFilters}
+            className="mt-6 text-[11px] uppercase tracking-[0.14em] text-ink/55 underline decoration-line underline-offset-4 hover:text-ink"
+          >
+            {showMoreFilters ? 'Fewer filters' : 'More filters'}
+          </button>
+
+          {showMoreFilters && (
+            <div className="mt-5 grid gap-x-8 gap-y-5 border-t border-line/40 pt-5 sm:grid-cols-2 lg:grid-cols-3">
+              <label className="block">
+                <span className={labelClass}>State</span>
+                <input
+                  type="text"
+                  value={form.state}
+                  onChange={(event) => setForm({ ...form, state: event.target.value })}
+                  placeholder="e.g. Karnataka"
+                  maxLength={80}
+                  className={fieldClass}
+                />
+              </label>
+              <label className="block">
+                <span className={labelClass}>Employment type</span>
+                <select
+                  value={form.employmentType}
+                  onChange={(event) => setForm({ ...form, employmentType: event.target.value })}
+                  className={fieldClass}
+                >
+                  <option value="">Any</option>
+                  {EMPLOYMENT_TYPES.map((type) => (
+                    <option key={type} value={type}>
+                      {type}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label className="block">
+                <span className={labelClass}>Work mode</span>
+                <select
+                  value={form.workMode}
+                  onChange={(event) => setForm({ ...form, workMode: event.target.value })}
+                  className={fieldClass}
+                >
+                  <option value="">Any</option>
+                  {WORK_MODES.map((mode) => (
+                    <option key={mode} value={mode}>
+                      {mode}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label className="block">
+                <span className={labelClass}>Experience (years)</span>
+                <input
+                  type="number"
+                  min={0}
+                  max={50}
+                  step={0.5}
+                  value={form.experience}
+                  onChange={(event) => setForm({ ...form, experience: event.target.value })}
+                  placeholder="e.g. 3"
+                  className={fieldClass}
+                />
+              </label>
+              <label className="block">
+                <span className={labelClass}>Minimum monthly pay (INR)</span>
+                <input
+                  type="number"
+                  min={0}
+                  step={1000}
+                  value={form.minMonthlyPay}
+                  onChange={(event) => setForm({ ...form, minMonthlyPay: event.target.value })}
+                  placeholder="e.g. 30000"
+                  className={fieldClass}
+                />
+              </label>
+              <label className="block">
+                <span className={labelClass}>Posted within</span>
+                <select
+                  value={form.postedWithin}
+                  onChange={(event) => setForm({ ...form, postedWithin: event.target.value })}
+                  className={fieldClass}
+                >
+                  <option value="">Any time</option>
+                  {POSTED_WITHIN.map((days) => (
+                    <option key={days} value={days}>
+                      {days} day(s)
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label className="flex items-end gap-2 pb-2 text-sm text-ink/70">
+                <input
+                  type="checkbox"
+                  checked={form.fresher}
+                  onChange={(event) => setForm({ ...form, fresher: event.target.checked })}
+                  className="h-3.5 w-3.5 border-line text-ink accent-ink"
+                />
+                Fresher-friendly only
+              </label>
+            </div>
+          )}
+
+          <div className="mt-7 flex flex-wrap items-center gap-6">
             <button
               type="submit"
               disabled={searching || !hasFilters(form)}
-              className="rounded-lg bg-brand-600 px-4 py-2 text-sm font-medium text-white hover:bg-brand-600/90 disabled:opacity-60"
+              className="bg-ink px-5 py-2.5 text-[11px] uppercase tracking-[0.16em] text-white transition-colors hover:bg-ink/90 disabled:opacity-40"
             >
               {searching ? 'Searching…' : 'Search live jobs'}
             </button>
             <button
               type="button"
-              onClick={() => {
-                setForm(EMPTY_FORM);
-              }}
-              className="rounded-lg border border-slate-200 px-4 py-2 text-sm font-medium text-navy-700 hover:bg-slate-50"
+              onClick={() => setForm(EMPTY_FORM)}
+              className="text-[11px] uppercase tracking-[0.14em] text-ink/50 underline decoration-line underline-offset-4 hover:text-ink"
             >
               Reset filters
             </button>
-            <span className="text-xs text-slate-400">
-              Every filter is applied by the provider; at least one is required.
-            </span>
           </div>
         </form>
 
-        {/* Manual import */}
+        {/* Importer */}
         {showImport && (
-          <form
-            onSubmit={onImport}
-            className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm"
-          >
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <h2 className="text-sm font-medium text-navy-500">
-                Manual import ({importFormat.toUpperCase()})
-              </h2>
-              <div className="flex gap-2">
+          <form onSubmit={onImport} className="border-y border-line/60 py-6">
+            <div className="flex flex-wrap items-baseline justify-between gap-3">
+              <h2 className="font-serif text-2xl text-ink">Import listings</h2>
+              <div className="flex items-center gap-4">
                 {(['csv', 'json'] as const).map((format) => (
                   <button
                     key={format}
                     type="button"
                     onClick={() => setImportFormat(format)}
-                    className={`rounded-lg px-3 py-1.5 text-xs font-medium ${
+                    aria-pressed={importFormat === format}
+                    className={`text-[11px] uppercase tracking-[0.14em] ${
                       importFormat === format
-                        ? 'bg-brand-600 text-white'
-                        : 'border border-slate-200 text-navy-700 hover:bg-slate-50'
+                        ? 'border-b border-ink text-ink'
+                        : 'text-ink/40 hover:text-ink'
                     }`}
                   >
-                    {format.toUpperCase()}
+                    {format}
                   </button>
                 ))}
               </div>
             </div>
 
-            <p className="mt-2 text-xs text-navy-500">
+            <p className="mt-3 max-w-2xl text-xs leading-relaxed text-ink/50">
               {importFormat === 'csv'
                 ? 'CSV needs a header row with at least: title, company, description. Optional: location, required_skills, preferred_skills, minimum_experience, employment_type.'
                 : 'JSON must be an array of objects with at least title, company and description.'}
@@ -564,35 +522,36 @@ export default function LiveJobs() {
                   ? 'title,company,description,location,required_skills\nData Engineer,Acme,Build pipelines,Remote,"Python, SQL"'
                   : '[{"title": "Data Engineer", "company": "Acme", "description": "Build pipelines"}]'
               }
-              className={`${inputClass} mt-3 font-mono`}
+              className="mt-4 w-full border border-line bg-white px-4 py-3 font-mono text-xs leading-relaxed text-ink placeholder:text-ink/30 focus:border-ink focus:outline-none"
             />
 
-            <div className="mt-3 flex gap-2">
+            <div className="mt-4 flex flex-wrap items-center gap-4">
               <button
                 type="submit"
                 disabled={importing || !importText.trim()}
-                className="rounded-lg bg-brand-600 px-4 py-2 text-sm font-medium text-white hover:bg-brand-600/90 disabled:opacity-60"
+                className="bg-ink px-5 py-2.5 text-[11px] uppercase tracking-[0.16em] text-white transition-colors hover:bg-ink/90 disabled:opacity-40"
               >
                 {importing ? 'Importing…' : 'Run import'}
               </button>
+              <span className="text-[11px] text-ink/40">Existing rows are updated, never duplicated.</span>
             </div>
 
             {importSummary && (
-              <div className="mt-4 rounded-lg border border-slate-200 bg-slate-50 p-4 text-sm">
-                <p className="font-medium text-navy-700">
+              <div className="mt-5 border-t border-line/50 pt-4 text-sm text-ink/70">
+                <p>
                   {importSummary.total_rows} row(s): {importSummary.created} created,{' '}
                   {importSummary.updated} updated, {importSummary.skipped} skipped,{' '}
                   {importSummary.invalid_rows} invalid.
                 </p>
                 {importSummary.errors.length > 0 && (
-                  <ul className="mt-2 list-inside list-disc space-y-1 text-rose-600">
+                  <ul className="mt-2 list-inside list-disc space-y-1 text-xs text-ink">
                     {importSummary.errors.map((error) => (
                       <li key={error}>{error}</li>
                     ))}
                   </ul>
                 )}
                 {importSummary.messages.length > 0 && (
-                  <ul className="mt-2 list-inside list-disc space-y-1 text-navy-500">
+                  <ul className="mt-2 list-inside list-disc space-y-1 text-xs text-ink/50">
                     {importSummary.messages.map((item) => (
                       <li key={item}>{item}</li>
                     ))}
@@ -605,46 +564,44 @@ export default function LiveJobs() {
 
         {/* Live search results */}
         {searchResult && (
-          <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <h2 className="text-sm font-medium text-navy-500">
-                {searchResult.query
-                  ? `Results for “${searchResult.query}”`
-                  : 'Filtered results'}
-                {' · '}
-                {searchResult.city || searchResult.state || 'India'}
+          <section aria-label="Live search results">
+            <div className="flex flex-wrap items-baseline justify-between gap-2 border-b border-line/60 pb-4">
+              <h2 className="font-serif text-3xl leading-tight text-ink">
+                {searchResult.query ? `“${searchResult.query}”` : 'Filtered listings'}
               </h2>
-              <span className="text-xs text-slate-400">
-                Page {searchResult.page} · {searchResult.results.length} shown
-                {searchResult.total_available != null
-                  ? ` of ${searchResult.total_available} matching`
-                  : ''}
-              </span>
+              <p className="text-[10px] uppercase tracking-[0.16em] text-ink/40">
+                {joinMeta([
+                  searchResult.city || searchResult.state || 'India',
+                  `page ${searchResult.page}`,
+                  `${searchResult.results.length} shown`,
+                  searchResult.total_available != null
+                    ? `of ${searchResult.total_available} matching`
+                    : null,
+                ])}
+              </p>
             </div>
 
             {searchResult.results.length === 0 ? (
-              <div className="mt-4">
-                <EmptyState
-                  title="No live listings found"
-                  description="Try broader keywords, another city, or remove the experience/pay/fresher filters."
-                />
-              </div>
+              <EmptyState
+                title="Nothing on the wire"
+                description="Try broader keywords, another city, or remove the experience, pay and fresher filters."
+              />
             ) : (
-              <ul className="mt-4 space-y-3">
+              <ul>
                 {searchResult.results.map((result) => (
                   <LiveResult key={result.provider_job_id} result={result} />
                 ))}
               </ul>
             )}
 
-            <div className="mt-4 flex items-center justify-between">
+            <div className="mt-6 flex items-center justify-between gap-4">
               <button
                 type="button"
                 disabled={searching || searchResult.page <= 1 || !lastSearch}
                 onClick={() => {
                   if (lastSearch) void runSearch({ ...lastSearch, page: searchResult.page - 1 });
                 }}
-                className="rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-medium text-navy-700 hover:bg-slate-50 disabled:opacity-40"
+                className="text-[11px] uppercase tracking-[0.14em] text-ink hover:text-ink/60 disabled:opacity-30"
               >
                 ← Previous page
               </button>
@@ -654,114 +611,123 @@ export default function LiveJobs() {
                 onClick={() => {
                   if (lastSearch) void runSearch({ ...lastSearch, page: searchResult.page + 1 });
                 }}
-                className="rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-medium text-navy-700 hover:bg-slate-50 disabled:opacity-40"
+                className="text-[11px] uppercase tracking-[0.14em] text-ink hover:text-ink/60 disabled:opacity-30"
               >
                 Next page →
               </button>
             </div>
 
             {(searchResult.notes.length > 0 || searchResult.provider_notes.length > 0) && (
-              <ul className="mt-4 space-y-1 text-xs text-slate-500">
+              <ul className="mt-5 space-y-1 text-[11px] leading-relaxed text-ink/40">
                 {[...searchResult.notes, ...searchResult.provider_notes].map((note) => (
-                  <li key={note}>· {note}</li>
+                  <li key={note}>— {note}</li>
                 ))}
               </ul>
             )}
           </section>
         )}
 
-        {/* Imported jobs persisted in MySQL */}
-        <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
-          <div className="flex items-center justify-between">
-            <h2 className="text-sm font-medium text-navy-500">Imported jobs</h2>
-            {!loading && <span className="text-xs text-slate-400">{total} total</span>}
+        {/* Imported listings */}
+        <section aria-label="Imported jobs">
+          <div className="flex flex-wrap items-baseline justify-between gap-2 border-b border-line/60 pb-4">
+            <h2 className="font-serif text-3xl leading-tight text-ink">In your journal</h2>
+            <p className="text-[10px] uppercase tracking-[0.16em] text-ink/40">
+              {loading ? 'Reading…' : `${total} imported`}
+            </p>
           </div>
 
           {loading ? (
-            <p className="mt-4 text-sm text-navy-500">Loading…</p>
-          ) : jobs.length === 0 ? (
-            <div className="mt-4">
-              <EmptyState
-                title="No imported jobs yet"
-                description="Run a live search above or import a CSV/JSON file. Manually created jobs are listed on the Jobs page and are never overwritten by imports."
-              />
+            <div className="mt-2" aria-busy="true">
+              {[0, 1, 2].map((row) => (
+                <div key={row} className="animate-pulse space-y-3 border-b border-line/40 py-6">
+                  <div className="h-6 w-1/2 bg-blush" />
+                  <div className="h-2 w-1/3 bg-blush/60" />
+                </div>
+              ))}
             </div>
+          ) : jobs.length === 0 ? (
+            <EmptyState
+              title="No imported listings yet"
+              description="Run a live search above or import a CSV/JSON file. Manually written listings live in the Job Journal and are never overwritten by imports."
+              action={
+                <Link
+                  to="/jobs"
+                  className="border-b border-line pb-0.5 text-[11px] uppercase tracking-[0.14em] text-ink hover:border-ink"
+                >
+                  Visit the Job Journal →
+                </Link>
+              }
+            />
           ) : (
-            <ul className="mt-4 space-y-3">
+            <ul>
               {jobs.map((job) => (
-                <li key={job.id} className="rounded-lg border border-slate-200 p-4">
-                  <div className="flex flex-wrap items-start justify-between gap-3">
+                <li key={job.id} className="border-b border-line/60 py-6">
+                  <div className="grid gap-4 sm:grid-cols-[minmax(0,1fr)_auto]">
                     <div className="min-w-0">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <h3 className="text-sm font-semibold text-navy-900">{job.title}</h3>
-                        <span className="rounded-full bg-brand-50 px-2 py-0.5 text-[11px] font-medium uppercase tracking-wide text-brand-600">
-                          {job.provider === 'jobsforce'
-                            ? 'JobsForce India'
-                            : (job.provider ?? job.source ?? 'live')}
-                        </span>
-                        {job.listing_status && (
-                          <span
-                            className={`rounded-full px-2 py-0.5 text-[11px] font-medium ${statusChip(job.listing_status)}`}
+                      <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1.5">
+                        {job.listing_url ? (
+                          <a
+                            href={job.listing_url}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="font-serif text-2xl leading-snug text-ink hover:text-ink/80"
                           >
-                            {job.listing_status}
-                          </span>
+                            {job.title} <span className="text-[0.6em] align-middle">↗</span>
+                          </a>
+                        ) : (
+                          <h3 className="font-serif text-2xl leading-snug text-ink">{job.title}</h3>
                         )}
-                        {job.employment_type && (
-                          <span className={chipClass}>{job.employment_type}</span>
-                        )}
-                        {job.work_mode && <span className={chipClass}>{job.work_mode}</span>}
-                        {job.category && <span className={chipClass}>{job.category}</span>}
-                        {job.hiring_type === 'agency' && (
-                          <span className="rounded-full bg-amber-50 px-2 py-0.5 text-[11px] font-medium text-amber-700">
-                            agency · client confidential
-                          </span>
-                        )}
+                        <Tag tone="matched">{providerLabel(job.provider)}</Tag>
+                        <ListingStatus status={job.listing_status} />
+                        {job.employment_type && <Tag tone="preferred">{job.employment_type}</Tag>}
+                        {job.work_mode && <Tag tone="preferred">{job.work_mode}</Tag>}
                       </div>
-                      <p className="mt-0.5 text-xs text-navy-500">
-                        {job.company}
-                        {job.location ? ` · ${job.location}` : ''}
-                        {job.posted_date ? ` · posted ${formatDate(job.posted_date)}` : ''}
-                        {job.expires_date ? ` · closes ${formatDate(job.expires_date)}` : ''}
+                      <p className="mt-1.5 text-xs leading-relaxed text-ink/55">
+                        {joinMeta([
+                          job.company,
+                          job.location,
+                          job.category,
+                          formatSalary(job) || null,
+                          job.posted_date ? `posted ${formatDate(job.posted_date)}` : null,
+                          job.expires_date ? `closes ${formatDate(job.expires_date)}` : null,
+                        ])}
                       </p>
-                      {formatSalary(job) && (
-                        <p className="mt-0.5 text-xs text-navy-500">{formatSalary(job)}</p>
+                      {job.hiring_type === 'agency' && (
+                        <p className="mt-1 text-[11px] italic text-ink/45">
+                          Agency listing · client confidential
+                        </p>
                       )}
-                    </div>
-
-                    <div className="flex flex-wrap gap-2">
-                      {job.listing_url && (
-                        <a
-                          href={job.listing_url}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-medium text-navy-700 hover:bg-slate-50"
+                      <div className="mt-4 flex flex-wrap items-center gap-x-5 gap-y-2 text-[11px] uppercase tracking-[0.12em]">
+                        {job.application_url && (
+                          <a
+                            href={job.application_url}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="text-ink underline decoration-line underline-offset-4 hover:decoration-ink"
+                          >
+                            Apply on source ↗
+                          </a>
+                        )}
+                        <Link
+                          to={`/resume-matching?job=${job.id}`}
+                          className="text-ink/55 underline decoration-line underline-offset-4 hover:text-ink"
                         >
-                          View listing ↗
-                        </a>
-                      )}
-                      {job.application_url && (
-                        <a
-                          href={job.application_url}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="rounded-lg border border-brand-500 px-3 py-1.5 text-xs font-medium text-brand-600 hover:bg-brand-50"
+                          Measure fit
+                        </Link>
+                        <Link
+                          to="/jobs"
+                          className="text-ink/55 underline decoration-line underline-offset-4 hover:text-ink"
                         >
-                          Apply on source ↗
-                        </a>
-                      )}
-                      <Link
-                        to={`/resume-matching?job=${job.id}`}
-                        className="rounded-lg bg-brand-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-brand-600/90"
-                      >
-                        Match this job
-                      </Link>
-                      <button
-                        type="button"
-                        onClick={() => void onDelete(job)}
-                        className="rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-medium text-rose-600 hover:bg-rose-50"
-                      >
-                        Delete
-                      </button>
+                          Find in journal
+                        </Link>
+                        <button
+                          type="button"
+                          onClick={() => void onDelete(job)}
+                          className="text-ink/35 underline decoration-line underline-offset-4 hover:text-ink"
+                        >
+                          Remove
+                        </button>
+                      </div>
                     </div>
                   </div>
                 </li>
@@ -783,71 +749,63 @@ export default function LiveJobs() {
 
 function LiveResult({ result }: { result: ProviderJob }) {
   const salary = formatSalary(result);
-  const isAgency = result.hiring_type === 'agency';
+
   return (
-    <li className="rounded-lg border border-slate-200 p-4">
-      <div className="flex flex-wrap items-start justify-between gap-3">
+    <li className="border-b border-line/60 py-6">
+      <div className="grid gap-4 sm:grid-cols-[minmax(0,1fr)_auto]">
         <div className="min-w-0">
-          <div className="flex flex-wrap items-center gap-2">
-            <h3 className="text-sm font-semibold text-navy-900">{result.title}</h3>
-            <span className="rounded-full bg-brand-50 px-2 py-0.5 text-[11px] font-medium uppercase tracking-wide text-brand-600">
-              {result.provider === 'jobsforce' ? 'JobsForce India' : result.provider}
-            </span>
-            {result.listing_status && (
-              <span
-                className={`rounded-full px-2 py-0.5 text-[11px] font-medium ${statusChip(result.listing_status)}`}
+          <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1.5">
+            {result.listing_url ? (
+              <a
+                href={result.listing_url}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="font-serif text-2xl leading-snug text-ink hover:text-ink/80"
               >
-                {result.listing_status}
-              </span>
+                {result.title} <span className="text-[0.6em] align-middle">↗</span>
+              </a>
+            ) : (
+              <h3 className="font-serif text-2xl leading-snug text-ink">{result.title}</h3>
             )}
-            {result.employment_type && <span className={chipClass}>{result.employment_type}</span>}
-            {result.work_mode && <span className={chipClass}>{result.work_mode}</span>}
-            {result.category && <span className={chipClass}>{result.category}</span>}
-            {isAgency && (
-              <span className="rounded-full bg-amber-50 px-2 py-0.5 text-[11px] font-medium text-amber-700">
-                agency · client confidential
-              </span>
+            <Tag tone="matched">{providerLabel(result.provider)}</Tag>
+            <ListingStatus status={result.listing_status} />
+            {result.employment_type && <Tag tone="preferred">{result.employment_type}</Tag>}
+            {result.work_mode && <Tag tone="preferred">{result.work_mode}</Tag>}
+            {result.category && <Tag>{result.category}</Tag>}
+          </div>
+          <p className="mt-1.5 text-xs leading-relaxed text-ink/55">
+            {joinMeta([
+              result.company,
+              result.location,
+              salary || null,
+              result.posted_date ? `posted ${formatDate(result.posted_date)}` : null,
+              result.expires_date ? `closes ${formatDate(result.expires_date)}` : null,
+            ])}
+          </p>
+          {result.hiring_type === 'agency' && (
+            <p className="mt-1 text-[11px] italic text-ink/45">Agency listing · client confidential</p>
+          )}
+
+          <div className="mt-4 flex flex-wrap items-center gap-x-5 gap-y-2 text-[11px] uppercase tracking-[0.12em]">
+            {result.application_url && (
+              <a
+                href={result.application_url}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="text-ink underline decoration-line underline-offset-4 hover:decoration-ink"
+              >
+                Apply on source ↗
+              </a>
+            )}
+            {result.job_id != null && (
+              <Link
+                to={`/resume-matching?job=${result.job_id}`}
+                className="text-ink/55 underline decoration-line underline-offset-4 hover:text-ink"
+              >
+                Measure fit
+              </Link>
             )}
           </div>
-          <p className="mt-0.5 text-xs text-navy-500">
-            {result.company}
-            {result.location ? ` · ${result.location}` : ''}
-            {result.posted_date ? ` · posted ${formatDate(result.posted_date)}` : ''}
-            {result.expires_date ? ` · closes ${formatDate(result.expires_date)}` : ''}
-          </p>
-          {salary && <p className="mt-0.5 text-xs text-navy-500">{salary}</p>}
-        </div>
-
-        <div className="flex flex-wrap gap-2">
-          {result.listing_url && (
-            <a
-              href={result.listing_url}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-medium text-navy-700 hover:bg-slate-50"
-            >
-              View listing ↗
-            </a>
-          )}
-          {result.application_url && (
-            <a
-              href={result.application_url}
-              target="_blank"
-              rel="noopener noreferrer"
-              title="Opens the original posting on the provider's site"
-              className="rounded-lg border border-brand-500 px-3 py-1.5 text-xs font-medium text-brand-600 hover:bg-brand-50"
-            >
-              Apply on source ↗
-            </a>
-          )}
-          {result.job_id != null && (
-            <Link
-              to={`/resume-matching?job=${result.job_id}`}
-              className="rounded-lg bg-brand-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-brand-600/90"
-            >
-              Match this job
-            </Link>
-          )}
         </div>
       </div>
     </li>
